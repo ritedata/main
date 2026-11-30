@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan to verify and upgrade Chinese word/compound segmentation, deterministic client-side Mandarin syntactic grammar role parsing, unified token-to-role alignment across Sentence Syntax Breakdown and Practice Mode slots, heuristic cache version invalidation, and an automated Mandarin grammar & segmentation verification suite.",
+  "updatedAt":  "2026-11-29T09:29:19.935491516Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

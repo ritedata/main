@@ -1,0 +1,10 @@
+{
+  "name": "Mandarin Reader & AI Coach",
+  "description": "Read Mandarin TXT files out loud with custom voices and get real-time speech recognition pronunciation feedback and AI coaching.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

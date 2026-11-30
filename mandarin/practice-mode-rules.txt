@@ -1,0 +1,241 @@
+================================================================================
+MANDARIN PRACTICE MODE: DATA SELECTION, FILTERING & SESSION-TRACKING SPECIFICATION
+================================================================================
+Generated: October 2026
+Target System: Mandarin Reader & AI Coach
+Scope: Architectural Baseline for Practice Mode Rule Re-Engineering
+Modules Covered: Words, Easy, Difficult, Syntax, and Full Set Modes
+
+--------------------------------------------------------------------------------
+1. GLOBAL ARCHITECTURE & DATA INGESTION PIPELINE
+--------------------------------------------------------------------------------
+Data Flow:
+  1. Corpus Ingestion:
+     - Active Document Sentences (via activeDoc.sentences).
+     - Starred Sentences list.
+     - Mode Selector: Defaults to starred sentences or sentences containing saved
+       vocabulary; user can toggle 'useAllDocumentSentences' to query the entire text.
+
+  2. Universal Deduplication (normalizeHanziString):
+     - Cleans ASCII and full-width whitespace (\s, \u00A0, \u3000, etc.).
+     - Strips full-width Chinese and ASCII punctuation marks (，。！？、；：“”‘’（）《》...).
+     - Lowercases any ASCII Latin letters.
+     - Strictly guarantees that identical sentences never appear more than once in
+       a single practice queue.
+
+  3. Corpus Balancing (Sentence Test History):
+     - Persistent storage key: 'mandarin_sentence_test_history'
+     - Tracks per-sentence statistics:
+         * testCount: Total times the sentence has been tested
+         * lastTestedAt: Unix timestamp of most recent test
+         * correctCount: Total successful first-try attempts
+         * incorrectCount: Total failed attempts
+         * lastResult: 'correct' | 'incorrect' | 'revealed'
+     - Queue Prioritization: Sentences with lower test counts are prioritized first
+       to ensure equal, balanced coverage across the entire text corpus over time.
+
+  4. Session Capacity:
+     - Default cap: 20 sentences per session (MAX_PRACTICE_SESSION_SENTENCES = 20).
+     - User-configurable via Preferences & Settings ('audioSettings.quizCardsPerSession').
+
+--------------------------------------------------------------------------------
+2. MODULE 1: WORDS MODE (difficulty = "words")
+--------------------------------------------------------------------------------
+Description:
+  Compound vocabulary matching. Each card displays 3 English definitions alongside
+  6 interactive Chinese pills (3 correct targets + 3 chapter distractors).
+
+Data Selection Rules:
+  1. Primary Pool (Active Saved Vocab):
+     - Scans current chapter sentences for tokens matching active Saved Words.
+     - Words from saved vocabulary have top priority and must all be included.
+  2. Secondary Pool (Custom Compounds):
+     - Unsaved compound words found in current chapter sentences.
+  3. Repetition Cycle Tracking ('mandarin_words_quiz_used_history'):
+     - Tracks compound words tested across quiz cycles.
+     - Untested compounds are always queued before previously tested compounds.
+
+Filtering & Grouping Rules:
+  - Triplet Grouping: Targets are grouped into sets of exactly 3 words per card.
+  - Fallback Supplementation: If the chapter text has fewer than 3 compounds,
+    the engine supplements remaining slots using a curated high-frequency fallback
+    pool without repeating words:
+    ['餐厅', '咖啡馆', '超市', '学校', '大学', '图书馆', '医院', '银行',
+     '朋友', '家人', '衣服', '手机', '电脑', '高兴', '快乐', '准备', '容易']
+  - Distractor Selection: 3 distractors are pulled from the remaining chapter
+    compounds. Fresh distractors not yet shown in the session take precedence
+    over recycled distractors.
+
+Interaction & Evaluation:
+  - User selects 3 Chinese pills to pair with the 3 English definitions.
+  - Verification is immediate upon selecting the 3rd pill.
+  - On match: Plays audio and advances.
+  - On error: Incorrect pills shake with error styling and reset for immediate retry.
+  - Persists completed words to 'mandarin_words_quiz_used_history'.
+
+--------------------------------------------------------------------------------
+3. MODULE 2: EASY MODE (difficulty = "easy")
+--------------------------------------------------------------------------------
+Description:
+  Standard 1-blank Cloze test. A single target word is masked inside the sentence.
+
+Data Selection & Eligibility:
+  1. Minimum Sentence Length: At least 2 Chinese characters.
+  2. Masking Eligibility: Only tokens tagged as active Saved Vocabulary
+     (isSavedVocab = true) or Custom Compounds (isCustomCompound = true) can be masked.
+
+Option & Distractor Generation:
+  - Exactly 4 options per card (1 correct target + 3 distractors).
+  - Distractors are pulled from the session's candidate distractor pool.
+  - Target length matching: 2-character targets receive 2-character distractors.
+  - Pinyin formatting: Compound words format Pinyin as joined syllables without
+    spaces (e.g. 'kāfēiguǎn'), preserving natural word boundaries.
+
+Evaluation & Session Progression:
+  - Keybinds: Options selectable via keyboard numbers 1, 2, 3, 4.
+  - First-Try Scoring:
+      * First-try success increments 'correctFirstTryCount' and calls 'onIncrementMastery'
+        to increase the persistent 'masteryScore' on the SavedWord record.
+      * Missed attempt adds the card ID to 'firstTryMissedIds' and 'reviewNeededWords'.
+  - Audio Sequence: English translation (1.0x standard natural speed) ->
+    1-second pause -> Mandarin sentence read-aloud -> auto-advance.
+
+--------------------------------------------------------------------------------
+4. MODULE 3: DIFFICULT MODE (difficulty = "difficult")
+--------------------------------------------------------------------------------
+Description:
+  Dual-blank Cloze test. Two distinct words are masked in the same sentence and
+  evaluated independently.
+
+Data Selection & Length Threshold:
+  - Minimum Sentence Length: Requires AT LEAST 4 Chinese characters.
+
+Blank Selection Rules (findSecondBlankTokenIndex):
+  - Blank 1 (Primary): The primary vocabulary or custom compound token.
+  - Blank 2 (Secondary Search Priority):
+      1. Priority 1: Another active saved vocabulary or custom compound token.
+      2. Priority 2: Another compound token with character length >= 2.
+      3. Priority 3: A single Chinese character that is not a grammatical stop-word.
+  - Excluded Stop-Words for Blank 2:
+    ['的', '了', '着', '过', '吗', '呢', '吧', '得', '地', '在', '和', '跟', '很', '是', '不', '也', '都']
+  - 1-Blank Fallback Rule:
+    If the sentence contains fewer than 4 Chinese characters or lacks an eligible
+    second token, Difficult Mode automatically falls back to 1-blank operation
+    with an alert badge: "Short sentence · 1-blank fallback applied".
+
+Evaluation & Navigation:
+  - Tab Navigation: The user can toggle between Blank 1 and Blank 2 via the Tab key
+    or by tapping the blank pill directly.
+  - Completion Requirement: Both blanks must be successfully answered before the
+    card completes.
+  - State preservation: Dual-blank progress is stored under 'selectedTokens'.
+
+--------------------------------------------------------------------------------
+5. MODULE 4: SYNTAX MODE (difficulty = "syntax")
+--------------------------------------------------------------------------------
+Description:
+  Word order evaluation. The user selects the correct grammatical constituent
+  sequence among 4 full-sentence permutations.
+
+Data Selection & Filtering (isQuestionEligibleForSyntaxQuiz):
+  - Minimum Constituent Threshold: The sentence MUST contain at least 3 grammatical
+    word tokens. Sentences with fewer than 3 tokens cannot produce valid syntactic
+    distractors and are strictly excluded from Syntax quizzes.
+
+Distractor Permutation Modeling (syntaxQuizUtils.ts):
+  Models realistic L2 syntactic transfer errors:
+  1. Strategy 1 (Prepositional/Coverbal Phrase Misplacement):
+     Moves coverbal phrases ('在', '从', '到', '向', '往', '给', '跟', '和', '对', '把', '被')
+     to the end of the sentence (English transfer error).
+  2. Strategy 2 (Time Adverbial Misplacement):
+     Moves time constituents ('今天', '明天', '昨天', '现在', '去年', etc.) to the
+     end of the sentence.
+  3. Strategy 3 (Particle Misplacement):
+     - Moves aspect particles ('了', '着', '过') to index 0 (sentence start).
+     - Moves sentence-final question particles ('吗', '呢', '吧') to sentence start.
+
+Colloquial Variant Filter (isAcceptableAlternative):
+  - Mandarin allows swapping initial Subject and Time (e.g. '今天我...' vs '我今天...').
+  - The engine recognizes this valid colloquial variant and REJECTS it as a distractor,
+    guaranteeing that distractors are genuinely ungrammatical.
+
+--------------------------------------------------------------------------------
+6. MODULE 5: FULL SET MODE (difficulty = "assembly")
+--------------------------------------------------------------------------------
+Description:
+  Full sentence reconstruction. The entire sentence is masked into an ordered slot
+  canvas, and the user reconstructs it using scrambled word pills from the word bank.
+
+Initialization & Defaults:
+  - Default Active Mode: Full Set is the active default mode upon loading Practice Mode.
+
+Tokenization & Compounding (getAssemblyWordTokensForQuestion):
+  - Decomposes sentences into word-level tokens using active Saved Vocabulary and
+    Custom Compounds.
+  - Compound words (e.g. '图书馆', '准备', '咖啡馆') remain intact as single pills.
+  - Preserves punctuation boundaries.
+
+Canvas & Word Bank Rules:
+  - Scrambled Word Bank: Randomly shuffled on load. If the shuffle matches the
+    solved sentence order, tokens [0] and [1] are swapped to prevent pre-solved state.
+  - Interactive Actions:
+      * Click bank pill: Moves pill to the first open target slot.
+      * Click filled slot: Returns pill to the bank.
+      * Undo: Pops the most recently placed token back to the bank.
+      * Reset: Clears all slots and reshuffles the word bank.
+  - Auto-Evaluation: Evaluates automatically once the final slot is filled.
+      * Match: Displays success visual, plays audio, advances to next card.
+      * Mismatch: Highlights error slots with shake animation; preserves tokens on
+        canvas for immediate user adjustment.
+
+--------------------------------------------------------------------------------
+7. SESSION TRACKING, "RESUME LATER" & MASTERY PERSISTENCE
+--------------------------------------------------------------------------------
+Session State Persistence:
+  - LocalStorage Key: 'mandarin_saved_practice_session'
+  - Triggered automatically by:
+      1. Clicking "Resume Later" in options menu.
+      2. Clicking "View Card" (transitions to the main reader).
+      3. Modal close / unmount while session is active.
+  - Persisted Schema:
+      * queue: PracticeQuestion[]
+      * currentIndex: number
+      * difficulty: PracticeDifficulty ("words"|"easy"|"difficult"|"syntax"|"assembly")
+      * totalInitialCount, answeredCount, correctFirstTryCount: number
+      * nailedWords, reviewNeededWords: PracticeQuestion[]
+      * firstTryMissedIds, skippedCardIds, skippedReviewQueue: string[]
+      * navigationHistory: CardHistoryEntry[]
+      * targetSlots, assemblyBank: AssemblyWordToken[]
+      * selectedWordsPills: string[]
+      * selectedTokens: SelectedBlankTokens (Dual-blank state)
+      * savedAt: number (timestamp)
+  - Key Removal: Only removed when the final summary screen is reached or when
+    the user explicitly confirms "Reset Quiz".
+
+Navigation History Stack ("P" / Left Arrow):
+  - Pushes a full state snapshot on every advance.
+  - Popping via previous navigation restores exact card state, placed pills,
+    dual-blank fill statuses, and audio state without altering score metrics.
+
+Skip & Re-Injection Queue:
+  - Skipping a card appends its ID to 'skippedReviewQueue' without penalizing score.
+  - When the primary queue finishes, all skipped cards are automatically re-injected
+    for review before session completion.
+
+Long-Term Mastery & Statistics:
+  - First-try successes call 'onIncrementMastery', incrementing the 'masteryScore'
+    of the corresponding SavedWord in the persistent vocabulary store.
+  - Sentence test metrics are updated in 'mandarin_sentence_test_history'.
+
+--------------------------------------------------------------------------------
+8. GLOBAL AUDIO PLAYBACK SPEED RULE
+--------------------------------------------------------------------------------
+English Speech Audio:
+  - Locked to 1.0x (standard natural speed) globally across all platforms and voices.
+  - Applied in: Bilingual reader mode, Practice Mode English prompt, and Voice Settings test.
+  - Fallback timer calculation: Math.max(1200, cleanEnglish.length * 90) + 3000 ms.
+
+Mandarin Read-Aloud (TTS) Speed:
+  - Fully user-configurable via Preferences & Settings (0.5x to 1.5x).
+  - Default rate: 0.5x half-speed with pitch preservation enabled.
+================================================================================
